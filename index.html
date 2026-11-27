@@ -604,11 +604,11 @@ const STAGES = [
   "9. Ждём решения","10. Пилот / оформление заказа","11. Перезвонить позже",
 ];
 
-const STATUSES = ["Новый","В работе","Не дозвонился","Активен (сделал заказ)","Передан в дивизион","Отказ","Конечный заказчик","Добавлен (сверка Лусинэ)","Добавлен (база Романа)"];
+const STATUSES = ["Новый","В работе","Не дозвонился","Активен (сделал заказ)","Передан в дивизион","Отказ","Конечный заказчик","Добавлен (сверка Лусинэ)","Добавлен (база Романа)","Добавлен (передача 27.11)"];
 const STATUS_STYLE = {
   "Новый":"neutral","В работе":"info","Не дозвонился":"warn",
   "Активен (сделал заказ)":"good","Передан в дивизион":"violet","Отказ":"bad",
-  "Конечный заказчик":"info","Добавлен (сверка Лусинэ)":"violet","Добавлен (база Романа)":"violet",
+  "Конечный заказчик":"info","Добавлен (сверка Лусинэ)":"violet","Добавлен (база Романа)":"violet","Добавлен (передача 27.11)":"violet",
 };
 
 const REJECTION_REASONS = [
@@ -697,7 +697,7 @@ const clients = new Map(); // id -> data
 let unsub = null;
 let view = "list"; // list | kpi | transfer
 let tabFilter = "dormant"; // dormant | flow | all
-const filters = { search:"", manager:"all", accountManager:"all", segment:"all", status:"all", industry:"all", regDateFrom:"", regDateTo:"" };
+const filters = { search:"", manager:"all", accountManager:"all", segment:"all", basePrio:"all", status:"all", industry:"all", regDateFrom:"", regDateTo:"" };
 const kpiPeriod = { from:"", to:"" }; // период дашборда KPI — фильтр по дате регистрации
 let sortCol = "score"; // company | manager | industry | source | stage | status | segment | score | regDate
 let sortDir = "desc"; // asc | desc
@@ -735,6 +735,7 @@ const SORT_COLUMNS = [
   {key:"status", label:"Статус"},
   {key:"segment", label:"Сегмент"},
   {key:"score", label:"Баллы"},
+  {key:"basePrio", label:"Приоритет 27.11"},
   {key:"revenue", label:"Выручка 2025, ₽"},
   {key:"regDate", label:"Дата регистрации"},
   {key:"lastContact", label:"Посл. контакт"},
@@ -747,7 +748,7 @@ const NARROW_LIST_COLS = {
   regDate: "col-regdate",
   lastContact: "col-lastcontact",
 };
-const SORT_DEFAULT_DIR = {score:"desc", revenue:"desc", regDate:"desc", lastContact:"asc"};
+const SORT_DEFAULT_DIR = {score:"desc", basePrio:"desc", revenue:"desc", regDate:"desc", lastContact:"asc"};
 function sortValue(c, col){
   const s = computeScores(c);
   switch(col){
@@ -761,6 +762,7 @@ function sortValue(c, col){
     case "status": return c.status || null;
     case "segment": return s.segment ? s.segment.code : null;
     case "score": return s.total;
+    case "basePrio": return c.basePriority ? Number(c.basePriority.score) : null;
     case "revenue": return (c.revenue2025==null || c.revenue2025==="") ? null : Number(c.revenue2025);
     case "regDate": return c.registrationDate || null;
     case "lastContact": return c.lastContactDate || null;
@@ -1228,6 +1230,15 @@ function tabLabel(c){
   if (c.source==="outgoing") return "Исходящий";
   return "Входящие/исходящие";
 }
+const BASE_PRIO_STYLE = {"П1":"good","П2":"info","П3":"warn","П4":"neutral"};
+function basePrioPill(c){
+  const p = c.basePriority;
+  if (!p) return '<span class="muted">—</span>';
+  return `<span class="pill ${BASE_PRIO_STYLE[p.cls]||"neutral"}" title="${esc(String(p.score))} баллов (оборот и вид деятельности, база ${esc(p.base||"")})">${esc(p.cls)} · ${esc(String(p.score))}</span>`;
+}
+function baseGroupBadge(c){
+  return c.baseGroup ? ` <span class="pill neutral" style="font-size:11px;" title="Клиент из ранее существовавшей базы, не новый">${esc(c.baseGroup)}</span>` : "";
+}
 function matchesFilters(c, opts){
   opts = opts || {};
   if (tabFilter!=="all" && c.tab!==tabFilter) return false;
@@ -1239,6 +1250,7 @@ function matchesFilters(c, opts){
     const s = computeScores(c);
     if (!s.segment || s.segment.code!==filters.segment) return false;
   }
+  if (filters.basePrio!=="all" && (!c.basePriority || c.basePriority.cls!==filters.basePrio)) return false;
   if (filters.search){
     const q = filters.search.toLowerCase();
     const contactsHay = (c.contacts||[]).map(ct=>(ct.name||"")+" "+(ct.email||"")+" "+(ct.phone||"")).join(" ");
@@ -1364,6 +1376,9 @@ function renderList(){
         <option value="all">Все отрасли</option>
         ${industries.map(i=>`<option value="${esc(i)}" ${filters.industry===i?"selected":""}>${esc(i)}</option>`).join("")}
       </select>
+      ${Array.from(clients.values()).some(c=>c.basePriority) ? `<div class="chipgroup" id="prioChips">
+        ${["all","П1","П2","П3","П4"].map(s=>`<button class="chip ${filters.basePrio===s?"active":""}" data-prio="${s}">${s==="all"?"Приоритет 27.11: все":s}</button>`).join("")}
+      </div>` : ""}
       <div class="chipgroup" id="segChips">
         ${["all","A","B","C","D"].map(s=>`<button class="chip ${filters.segment===s?"active":""}" data-seg="${s}">${s==="all"?"Все сегменты":s}</button>`).join("")}
       </div>
@@ -1399,9 +1414,10 @@ function renderList(){
       <td class="muted">${esc(c.region||"—")}</td>
       <td class="muted">${esc(tabLabel(c))}</td>
       <td class="muted">${esc(c.stage||"—")}</td>
-      <td class="col-status"><span class="pill ${STATUS_STYLE[c.status]||"neutral"}">${esc(c.status||"—")}</span>${secondOrderBadge(c)}</td>
+      <td class="col-status"><span class="pill ${STATUS_STYLE[c.status]||"neutral"}">${esc(c.status||"—")}</span>${secondOrderBadge(c)}${baseGroupBadge(c)}</td>
       <td>${s.segment?`<span class="pill ${s.segment.style}">${s.segment.code}</span>`:'<span class="muted">—</span>'}</td>
       <td class="mono">${s.total}</td>
+      <td>${basePrioPill(c)}</td>
       <td class="mono col-revenue">${fmtMoney(c.revenue2025)}</td>
       <td class="muted col-regdate">${fmtDate(c.registrationDate)}</td>
       <td class="muted col-lastcontact">${noContactBadge(c.lastContactDate)}</td>
@@ -1447,6 +1463,9 @@ function renderList(){
       else { sortCol = col; sortDir = SORT_DEFAULT_DIR[col] || "asc"; }
       renderList();
     };
+  });
+  document.querySelectorAll("#prioChips [data-prio]").forEach(b=>{
+    b.onclick = ()=>{ filters.basePrio=b.getAttribute("data-prio"); renderList(); };
   });
   document.querySelectorAll("#segChips [data-seg]").forEach(b=>{
     b.onclick = ()=>{ filters.segment=b.getAttribute("data-seg"); renderList(); };
@@ -2862,7 +2881,7 @@ async function downloadKpiExcel(){
 async function downloadListExcel(rowsClients){
   const btn = document.getElementById("btnExportList");
 
-  const header = ["Код","Компания","Менеджер","Менеджер ведения","Раздел","Отрасль","Этап","Статус","Сегмент","Баллы","Выручка 2025, ₽","Регион","Статус контрагента (справочно)","Контактное лицо","Телефон","Email","Доп. контакты","Дата регистрации","Посл. контакт","Дней без контакта","Следующий шаг / комментарий"];
+  const header = ["Код","Компания","Менеджер","Менеджер ведения","Раздел","Отрасль","Этап","Статус","Сегмент","Баллы","Выручка 2025, ₽","Регион","Статус контрагента (справочно)","Контактное лицо","Телефон","Email","Доп. контакты","Дата регистрации","Посл. контакт","Дней без контакта","Следующий шаг / комментарий","Группа","Приоритет 27.11"];
   const rows = [ header.map(h=>({val:h, style:1})) ];
   rowsClients.forEach(c=>{
     const s = computeScores(c);
@@ -2889,6 +2908,8 @@ async function downloadListExcel(rowsClients){
       {val:fmtDate(c.lastContactDate)},
       {val: days!=null?days:"", type: days!=null?"Number":"String"},
       {val:c.nextStep||""},
+      {val:c.baseGroup||""},
+      {val:c.basePriority ? c.basePriority.cls+" ("+c.basePriority.score+")" : ""},
     ]);
   });
 
@@ -2901,6 +2922,7 @@ async function downloadListExcel(rowsClients){
     ["Статус", filters.status==="all"?"Любой":filters.status],
     ["Отрасль", filters.industry==="all"?"Все":filters.industry],
     ["Сегмент", filters.segment==="all"?"Все":filters.segment],
+    ["Приоритет 27.11", filters.basePrio==="all"?"Все":filters.basePrio],
     ["Дата регистрации от", filters.regDateFrom||"—"],
     ["Дата регистрации до", filters.regDateTo||"—"],
     ["Сортировка", sortColLabel+" ("+(sortDir==="asc"?"по возрастанию":"по убыванию")+")"],
@@ -3240,6 +3262,7 @@ function renderDrawerBody(){
         <div class="full"><label class="lbl">Открытые вопросы</label><textarea id="f_openq">${esc(draft.handover.openQuestions)}</textarea></div>
       </div>
     </div>
+    ${draft.basePriority ? `<div class="banner info" style="margin-top:10px;"><span><b>${esc(draft.baseGroup||"База")}</b> · приоритет <b>${esc(draft.basePriority.cls)}</b> (${esc(String(draft.basePriority.score))} баллов из 100: оборот в 1С и вид деятельности). Это отдельная оценка базы ${esc(draft.basePriority.base||"")}, она не заменяет скоринг и сегмент CRM.</span></div>` : ""}
     ${draft.importNote ? `<div class="helptext">Заметка при импорте: ${esc(draft.importNote)}</div>` : ""}
   `;
 
