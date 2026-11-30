@@ -369,6 +369,28 @@
     display:flex; flex-direction:column; gap:10px;
   }
   .tcm-card h3{margin:0 0 4px; font-size:15.5px;}
+
+  /* ---------- массовые действия в списке клиентов ---------- */
+  th.col-chk, td.col-chk{width:34px; min-width:34px; max-width:34px; padding-left:12px; padding-right:2px; text-align:center;}
+  td.col-chk{cursor:default;}
+  th.col-chk input, td.col-chk input{width:16px; height:16px; cursor:pointer; accent-color:var(--accent);}
+  tbody tr.rowsel td{background:var(--accent-weak);}
+  .bulkbar{
+    position:sticky; top:8px; z-index:20; margin:10px 0 0; padding:10px 14px;
+    background:var(--accent-strong); color:#fff; border-radius:var(--radius);
+    box-shadow:var(--shadow); display:flex; flex-wrap:wrap; align-items:center; gap:10px;
+  }
+  .bulkbar[hidden]{display:none;}
+  .bulkbar b{font-weight:700;}
+  .bulkbar .btn{background:#fff; color:var(--accent-strong); border-color:#fff;}
+  .bulkbar .btn.ghost{background:transparent; color:#fff; border-color:rgba(255,255,255,.55);}
+  .bulkbar .grow{flex:1 1 auto;}
+  .bulk-card{max-width:460px;}
+  .bulk-card label.lbl{display:block; font-size:12px; color:var(--text-muted); margin:6px 0 3px;}
+  .bulk-card select, .bulk-card input[type=date], .bulk-card input[type=text]{width:100%; box-sizing:border-box;}
+  .bulk-card .row2{display:flex; gap:8px; align-items:center;}
+  .bulk-card .bulk-sum{background:var(--surface-2); border-radius:8px; padding:10px 12px; font-size:13px; line-height:1.5;}
+  .bulk-card .bulk-warn{background:var(--warn-weak); color:var(--warn); border-radius:8px; padding:8px 12px; font-size:12.5px;}
 </style>
 
 <div class="login-wrap" id="loginScreen" hidden>
@@ -784,6 +806,8 @@ let visibleLimit = 80;
 let drawerState = null; // {id, isNew, draft}
 let drawerBusy = false; // защита от повторной отправки (двойной клик/дребезг мыши, гонки сети)
 const transferSelected = new Set(); // id-ы, отмеченные для массовой передачи в дивизион
+const listSelected = new Set(); // id-ы, отмеченные галочками в основном списке (массовая смена статуса/этапа)
+let bulkApplying = false;
 let bulkTransferDate = todayISO();
 let transferSearch = "";
 let transferManagerFilter = "all";
@@ -1352,6 +1376,10 @@ function renderList(){
 
   const filtered = scoped.filter(([,c])=>matchesFilters(c));
   filtered.sort((a,b)=> compareSortValues(sortValue(a[1],sortCol), sortValue(b[1],sortCol), sortDir));
+  // Выбор действует только для клиентов, которые сейчас видны по фильтрам: сменили фильтр —
+  // скрытые клиенты выпадают из выбора, чтобы случайно не изменить невидимых.
+  { const inFilter = new Set(filtered.map(([id])=>id));
+    Array.from(listSelected).forEach(id=>{ if (!inFilter.has(id)) listSelected.delete(id); }); }
   const dupes = codeCounts();
   const managers = getManagers();
   const accountManagers = getAccountManagers();
@@ -1403,7 +1431,8 @@ function renderList(){
   const rowsHtml = rows.map(([id,c])=>{
     const s = computeScores(c);
     const dup = c.code && dupes.get(c.code) > 1;
-    return `<tr data-id="${esc(id)}">
+    return `<tr data-id="${esc(id)}"${listSelected.has(id)?' class="rowsel"':''}>
+      <td class="col-chk"><input type="checkbox" class="chkRow" data-id="${esc(id)}" ${listSelected.has(id)?"checked":""} aria-label="Выбрать клиента"/></td>
       <td>
         <div class="company">${esc(c.company||"(без названия)")}${copyBtnHtml(c.company)}</div>
         <div class="code">${esc(c.code||"без кода")}${dup?' <span class="warnflag">⚠ дублируется</span>':''}</div>
@@ -1429,6 +1458,7 @@ function renderList(){
       <div class="tscroll">
       <table>
         <thead><tr>
+          <th class="col-chk"><input type="checkbox" id="chkAllList" title="Выбрать всех клиентов по текущему фильтру" aria-label="Выбрать всех по фильтру"/></th>
           ${SORT_COLUMNS.map(col=>{
             const active = sortCol===col.key;
             const arrow = active ? (sortDir==="asc" ? " ▲" : " ▼") : "";
@@ -1443,7 +1473,8 @@ function renderList(){
       ${filtered.length>visibleLimit ? `<div class="loadmore"><button class="btn subtle sm" id="btnMore">Показать ещё (${filtered.length-visibleLimit})</button></div>` : ""}
     </div>`;
 
-  main.innerHTML = toolbarHtml + statsHtml + tableHtml;
+  const bulkBarHtml = `<div class="bulkbar" id="bulkBar" hidden></div>`;
+  main.innerHTML = toolbarHtml + statsHtml + bulkBarHtml + tableHtml;
 
   document.getElementById("fSearch").oninput = (e)=>{ filters.search=e.target.value; visibleLimit=80; renderList(); };
   document.getElementById("fManager").onchange = (e)=>{ filters.manager=e.target.value; renderList(); };
@@ -1476,6 +1507,7 @@ function renderList(){
     tr.onclick = ()=> openDrawer(tr.getAttribute("data-id"));
   });
   wireCopyButtons(main);
+  wireBulkSelection(main, filtered.map(([id])=>id));
 
   if (focusInfo){
     const el = document.getElementById(focusInfo.id);
@@ -1486,6 +1518,206 @@ function renderList(){
       }
     }
   }
+}
+
+/* =====================================================================
+   МАССОВАЯ СМЕНА СТАТУСА / ЭТАПА / ДАТЫ КОНТАКТА В ОСНОВНОМ СПИСКЕ
+   ===================================================================== */
+function wireBulkSelection(root, filteredIds){
+  const allBox = root.querySelector("#chkAllList");
+  if (allBox){
+    allBox.onclick = (e)=>{
+      e.stopPropagation();
+      if (filteredIds.length && filteredIds.every(id=>listSelected.has(id))) listSelected.clear();
+      else filteredIds.forEach(id=>listSelected.add(id));
+      syncBulkSelectionUi(root, filteredIds);
+    };
+  }
+  root.querySelectorAll("input.chkRow").forEach(chk=>{
+    chk.onclick = (e)=>{
+      e.stopPropagation();
+      const id = chk.getAttribute("data-id");
+      if (chk.checked) listSelected.add(id); else listSelected.delete(id);
+      syncBulkSelectionUi(root, filteredIds);
+    };
+  });
+  root.querySelectorAll("td.col-chk").forEach(td=>{ td.onclick = (e)=> e.stopPropagation(); });
+  syncBulkSelectionUi(root, filteredIds);
+}
+
+function syncBulkSelectionUi(root, filteredIds){
+  root.querySelectorAll("input.chkRow").forEach(chk=>{
+    const on = listSelected.has(chk.getAttribute("data-id"));
+    chk.checked = on;
+    const tr = chk.closest("tr");
+    if (tr) tr.classList.toggle("rowsel", on);
+  });
+  const total = filteredIds.length;
+  const n = listSelected.size;
+  const allBox = root.querySelector("#chkAllList");
+  if (allBox){
+    allBox.checked = total>0 && n===total;
+    allBox.indeterminate = n>0 && n<total;
+  }
+  const bar = root.querySelector("#bulkBar");
+  if (!bar) return;
+  if (n===0){ bar.hidden = true; bar.innerHTML = ""; return; }
+  bar.hidden = false;
+  bar.innerHTML = `
+    <span>Выбрано: <b>${n}</b> из ${total} по текущему фильтру</span>
+    ${n<total ? `<button type="button" class="btn ghost sm" id="bulkSelAll">Выбрать всех по фильтру (${total})</button>` : ""}
+    <span class="grow"></span>
+    <button type="button" class="btn sm" id="bulkEdit">Изменить статус / этап…</button>
+    <button type="button" class="btn ghost sm" id="bulkClear">Снять выбор</button>`;
+  const selAll = bar.querySelector("#bulkSelAll");
+  if (selAll) selAll.onclick = ()=>{ filteredIds.forEach(id=>listSelected.add(id)); syncBulkSelectionUi(root, filteredIds); };
+  bar.querySelector("#bulkClear").onclick = ()=>{ listSelected.clear(); syncBulkSelectionUi(root, filteredIds); };
+  bar.querySelector("#bulkEdit").onclick = ()=> openBulkEditModal();
+}
+
+function openBulkEditModal(){
+  if (bulkApplying) return;
+  const ids = Array.from(listSelected).filter(id=>clients.has(id));
+  if (!ids.length) return;
+  const BULK_STATUSES = STATUSES.filter(s=>s!=="Передан в дивизион"); // передача в дивизион — отдельная вкладка, нужна дата передачи
+  const FINAL = new Set(["Активен (сделал заказ)","Передан в дивизион","Отказ","Конечный заказчик"]);
+  const backdrop = document.createElement("div");
+  backdrop.className = "tcm-backdrop";
+  backdrop.innerHTML = `
+    <div class="tcm-card bulk-card">
+      <h3>Изменить у ${ids.length} клиентов</h3>
+      <div class="helptext">Заполните только то, что нужно изменить. Поля «не менять» остаются как есть у каждого клиента.</div>
+      <div><label class="lbl" for="bkStatus">Статус</label>
+        <select id="bkStatus"><option value="">— не менять —</option>${BULK_STATUSES.map(s=>`<option value="${esc(s)}">${esc(s)}</option>`).join("")}</select></div>
+      <div id="bkRejWrap" hidden>
+        <label class="lbl" for="bkReason">Причина отказа</label>
+        <select id="bkReason"><option value="">— выбрать —</option>${REJECTION_REASONS.map(r=>`<option value="${esc(r)}">${esc(r)}</option>`).join("")}</select>
+        <input type="text" id="bkReasonOther" placeholder="Опишите причину" hidden style="margin-top:6px;"/>
+      </div>
+      <div><label class="lbl" for="bkStage">Этап воронки</label>
+        <select id="bkStage"><option value="">— не менять —</option><option value="__clear__">— очистить (не начат) —</option>${STAGES.map(s=>`<option value="${esc(s)}">${esc(s)}</option>`).join("")}</select></div>
+      <div><label class="lbl" for="bkDate">Дата последнего контакта</label>
+        <div class="row2"><input type="date" id="bkDate"/><button type="button" class="btn subtle sm" id="bkToday">Сегодня</button></div></div>
+      <div class="bulk-sum" id="bkSum"></div>
+      <div class="bulk-warn" id="bkWarn" hidden></div>
+      <button type="button" class="btn" id="bkOk" disabled>Применить</button>
+      <button type="button" class="btn subtle" id="bkCancel">Отмена</button>
+    </div>`;
+  document.body.appendChild(backdrop);
+  const $ = (sel)=> backdrop.querySelector(sel);
+  const close = ()=> backdrop.remove();
+
+  function readForm(){
+    return {
+      status: $("#bkStatus").value,
+      reason: $("#bkReason").value,
+      reasonOther: $("#bkReasonOther").value.trim(),
+      stage: $("#bkStage").value,
+      date: $("#bkDate").value,
+    };
+  }
+  function changesFor(c, f){
+    const ch = {};
+    if (f.status && c.status!==f.status) ch.status = f.status;
+    if (f.status==="Отказ" && (c.rejectionReason!==f.reason || (f.reason==="Другое" && (c.rejectionReasonOther||"")!==f.reasonOther))) ch.reject = true;
+    if (f.stage==="__clear__"){ if (c.stage) ch.stage = null; }
+    else if (f.stage && c.stage!==f.stage) ch.stage = f.stage;
+    if (f.date && c.lastContactDate!==f.date) ch.date = f.date;
+    return ch;
+  }
+  function refresh(){
+    const f = readForm();
+    $("#bkRejWrap").hidden = f.status!=="Отказ";
+    $("#bkReasonOther").hidden = !(f.status==="Отказ" && f.reason==="Другое");
+    const lines = [];
+    if (f.status) lines.push(`Статус → <b>${esc(f.status)}</b>`);
+    if (f.status==="Отказ" && f.reason) lines.push(`Причина отказа → <b>${esc(f.reason)}${f.reason==="Другое" && f.reasonOther ? ": "+esc(f.reasonOther) : ""}</b>`);
+    if (f.stage==="__clear__") lines.push(`Этап → <b>не начат (очистить)</b>`);
+    else if (f.stage) lines.push(`Этап → <b>${esc(f.stage)}</b>`);
+    if (f.date) lines.push(`Дата последнего контакта → <b>${esc(fmtDate(f.date))}</b>`);
+    const rejMissing = f.status==="Отказ" && (!f.reason || (f.reason==="Другое" && !f.reasonOther));
+    const touched = ids.filter(id=> Object.keys(changesFor(clients.get(id), f)).length>0).length;
+    const sum = $("#bkSum");
+    if (!lines.length){
+      sum.innerHTML = "Выберите, что изменить.";
+    } else {
+      sum.innerHTML = `<b>Изменить у ${ids.length} клиентов?</b><br>${lines.join("<br>")}<br><span class="helptext">Фактически изменится у ${touched} из ${ids.length} (у остальных уже так).</span>`;
+    }
+    const warn = $("#bkWarn");
+    const finals = f.status ? ids.filter(id=>{ const c = clients.get(id); return FINAL.has(c.status) && c.status!==f.status; }).length : 0;
+    if (finals>0){
+      warn.hidden = false;
+      warn.textContent = `Внимание: у ${finals} клиентов сейчас итоговый статус («Активен», «Передан в дивизион», «Отказ» или «Конечный заказчик»). Он будет заменён.`;
+    } else { warn.hidden = true; }
+    const ok = $("#bkOk");
+    ok.disabled = !lines.length || rejMissing || touched===0;
+    ok.textContent = lines.length ? `Да, изменить у ${touched} клиентов` : "Применить";
+  }
+  ["#bkStatus","#bkReason","#bkStage","#bkDate"].forEach(sel=>{ $(sel).onchange = refresh; });
+  $("#bkReasonOther").oninput = refresh;
+  $("#bkToday").onclick = ()=>{ $("#bkDate").value = todayISO(); refresh(); };
+  $("#bkCancel").onclick = close;
+  backdrop.onclick = (e)=>{ if (e.target===backdrop) close(); };
+  $("#bkOk").onclick = async ()=>{
+    const f = readForm();
+    $("#bkOk").disabled = true; $("#bkCancel").disabled = true;
+    $("#bkOk").textContent = "Применяем…";
+    await applyBulkEdit(ids, f, changesFor);
+    close();
+  };
+  refresh();
+}
+
+async function applyBulkEdit(ids, f, changesFor){
+  if (bulkApplying || !db) return;
+  bulkApplying = true;
+  const manager = currentManager() || "";
+  const at = nowISO();
+  let ok = 0, skipped = 0, fail = 0;
+  const failed = [];
+  const work = ids.filter(id=>clients.has(id));
+  for (let i=0; i<work.length; i+=10){
+    await Promise.all(work.slice(i, i+10).map(async (id)=>{
+      try{
+        const c = clients.get(id);
+        const ch = changesFor(c, f);
+        if (!Object.keys(ch).length){ skipped++; return; }
+        const patch = { updatedAt: at, updatedBy: manager };
+        const log = Array.isArray(c.changeLog) ? c.changeLog.slice() : [];
+        if (ch.status){
+          patch.status = f.status;
+          const hist = Array.isArray(c.statusHistory) ? c.statusHistory.slice() : [];
+          hist.push({status: f.status, at, by: manager});
+          patch.statusHistory = hist;
+          if (f.status==="Отказ"){ patch.rejectionReason = f.reason; patch.rejectionReasonOther = f.reason==="Другое" ? f.reasonOther : ""; }
+          else if (c.status==="Отказ"){ patch.rejectionReason = null; patch.rejectionReasonOther = ""; }
+        } else if (ch.reject){
+          patch.rejectionReason = f.reason; patch.rejectionReasonOther = f.reason==="Другое" ? f.reasonOther : "";
+        }
+        if ("stage" in ch){
+          patch.stage = ch.stage;
+          log.push({field:"Этап", from: c.stage||"—", to: ch.stage||"—", at, by: manager});
+        }
+        if (ch.date){
+          patch.lastContactDate = ch.date;
+          log.push({field:"Дата последнего контакта", from: c.lastContactDate||"—", to: ch.date, at, by: manager});
+        }
+        if (log.length) patch.changeLog = log;
+        await db.doc("clients/"+id).update(patch);
+        ok++;
+      }catch(e){
+        console.error(e);
+        fail++; failed.push(id);
+      }
+    }));
+  }
+  bulkApplying = false;
+  // выбор снимаем у тех, кому изменение применилось; неудавшиеся остаются выбранными для повтора
+  listSelected.clear();
+  failed.forEach(id=>listSelected.add(id));
+  toast(fail===0 ? `Изменено у ${ok} клиентов` + (skipped?` (без изменений: ${skipped})`:"") : `Изменено: ${ok}, ошибок: ${fail} — они остались выбранными, попробуйте ещё раз`);
+  logEvent("bulk", `Массовая смена: изменено ${ok}, пропущено ${skipped}, ошибок ${fail}`);
+  renderList();
 }
 
 function openNewClientFlow(){
