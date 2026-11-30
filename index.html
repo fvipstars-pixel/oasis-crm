@@ -391,6 +391,47 @@
   .bulk-card .row2{display:flex; gap:8px; align-items:center;}
   .bulk-card .bulk-sum{background:var(--surface-2); border-radius:8px; padding:10px 12px; font-size:13px; line-height:1.5;}
   .bulk-card .bulk-warn{background:var(--warn-weak); color:var(--warn); border-radius:8px; padding:8px 12px; font-size:12.5px;}
+
+  /* ---------- закреплённая шапка и первые столбцы ---------- */
+  .tscroll.tall{overflow:auto; max-height:calc(100vh - 150px);}
+  .tscroll.tall thead th{position:sticky; top:0; z-index:6;}
+  .tscroll.tall thead th.stk, .tscroll.tall thead th.col-chk{z-index:9;}
+  th.stk, td.stk{position:sticky; z-index:4; background:var(--surface);}
+  th.stk{background:var(--surface-2); z-index:9;}
+  th.stk-0, td.stk-0{left:0;}
+  th.stk-1, td.stk-1{left:34px;}
+  td.stk-0, td.stk-1{min-width:170px; max-width:240px; box-shadow:2px 0 0 var(--border);}
+  th.stk-0, th.stk-1{box-shadow:2px 0 0 var(--border);}
+  th.col-chk{position:sticky; left:0; z-index:9;}
+  td.col-chk{position:sticky; left:0; z-index:4; background:var(--surface);}
+  .bulkbar{top:76px; z-index:19;}
+
+  /* ---------- кликабельные плитки статусов ---------- */
+  .stat.clickable{cursor:pointer; user-select:none;}
+  .stat.clickable:hover{border-color:var(--accent);}
+  .stat.on{background:var(--accent); border-color:var(--accent); color:#fff;}
+  .stat.on span{color:rgba(255,255,255,.88);}
+  .toolbar.second{margin-top:-2px;}
+  .toolbar.second select{font-size:13px;}
+
+  /* ---------- быстрые действия ---------- */
+  th.col-act, td.col-act{white-space:nowrap; text-align:right;}
+  td.col-act{cursor:default;}
+  td.col-act .btn{margin-left:4px;}
+  .qpop{
+    position:fixed; z-index:65; width:300px; background:var(--surface); border:1px solid var(--border);
+    border-radius:var(--radius); box-shadow:var(--shadow); padding:14px; display:flex; flex-direction:column; gap:6px;
+  }
+  .qpop-title{font-weight:700; font-size:13.5px; margin-bottom:2px;}
+  .qpop label.lbl{display:block; font-size:11.5px; color:var(--text-muted); margin:4px 0 2px; font-weight:600;}
+  .qpop select, .qpop input[type=date], .qpop input[type=text]{width:100%; padding:7px 9px; border-radius:var(--radius-sm); border:1px solid var(--border); background:var(--bg); color:var(--text); font-size:13px;}
+  .qpop .row2{display:flex; gap:6px; align-items:center; flex-wrap:wrap;}
+  .qpop .row2 .grow{flex:1 1 auto;}
+  .chiprow{display:flex; gap:5px; flex-wrap:wrap; margin-top:6px;}
+  .chiprow .chip{padding:4px 9px; font-size:11.5px;}
+  .navbtn .count.due{color:var(--bad); font-weight:800;}
+  th.col-next, td.col-next{min-width:120px;}
+  .note-snippet{max-width:260px; font-size:12.5px; color:var(--text-muted);}
 </style>
 
 <div class="login-wrap" id="loginScreen" hidden>
@@ -719,7 +760,10 @@ const clients = new Map(); // id -> data
 let unsub = null;
 let view = "list"; // list | kpi | transfer
 let tabFilter = "dormant"; // dormant | flow | all
-const filters = { search:"", manager:"all", accountManager:"all", segment:"all", basePrio:"all", status:"all", industry:"all", regDateFrom:"", regDateTo:"" };
+const filters = { search:"", manager:"all", accountManager:"all", segment:"all", basePrio:"all", status:"all", industry:"all", regDateFrom:"", regDateTo:"", stage:"all", contactAge:"all", contactInfo:"all", mailing:"all" };
+let todayScope = "due"; // due | week | all — вкладка «Сегодня»
+let todayManager = null; // null = ещё не выбран (по умолчанию текущий менеджер)
+let todaySearch = "";
 const kpiPeriod = { from:"", to:"" }; // период дашборда KPI — фильтр по дате регистрации
 let sortCol = "score"; // company | manager | industry | source | stage | status | segment | score | regDate
 let sortDir = "desc"; // asc | desc
@@ -761,6 +805,7 @@ const SORT_COLUMNS = [
   {key:"revenue", label:"Выручка 2025, ₽"},
   {key:"regDate", label:"Дата регистрации"},
   {key:"lastContact", label:"Посл. контакт"},
+  {key:"nextContact", label:"Когда связаться"},
 ];
 // Столбцы, у которых длинный ЗАГОЛОВОК (не сами данные) раздувал ширину таблицы —
 // заголовку разрешаем перенос на две строки и ограничиваем ширину и заголовка, и ячеек.
@@ -769,8 +814,9 @@ const NARROW_LIST_COLS = {
   revenue: "col-revenue",
   regDate: "col-regdate",
   lastContact: "col-lastcontact",
+  nextContact: "col-next",
 };
-const SORT_DEFAULT_DIR = {score:"desc", basePrio:"desc", revenue:"desc", regDate:"desc", lastContact:"asc"};
+const SORT_DEFAULT_DIR = {score:"desc", basePrio:"desc", revenue:"desc", regDate:"desc", lastContact:"asc", nextContact:"asc"};
 function sortValue(c, col){
   const s = computeScores(c);
   switch(col){
@@ -788,6 +834,7 @@ function sortValue(c, col){
     case "revenue": return (c.revenue2025==null || c.revenue2025==="") ? null : Number(c.revenue2025);
     case "regDate": return c.registrationDate || null;
     case "lastContact": return c.lastContactDate || null;
+    case "nextContact": return c.nextContactDate || null;
     default: return null;
   }
 }
@@ -816,7 +863,7 @@ let transferSortCol = null; // null = по умолчанию (посл. кон�
 let transferSortDir = "desc";
 
 function uid(){ return "m"+Math.random().toString(36).slice(2,9); }
-function todayISO(){ return new Date().toISOString().slice(0,10); }
+function todayISO(){ const d=new Date(); const p=n=>String(n).padStart(2,"0"); return d.getFullYear()+"-"+p(d.getMonth()+1)+"-"+p(d.getDate()); }
 function nowISO(){ return new Date().toISOString(); }
 function esc(s){ return (s==null?"":String(s)).replace(/[&<>"']/g, m=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[m])); }
 function fmtDate(iso){ if(!iso) return "—"; const d=new Date(iso+"T00:00:00"); if(isNaN(d)) return "—"; return d.toLocaleDateString("ru-RU",{day:"2-digit",month:"2-digit",year:"numeric"}); }
@@ -841,6 +888,55 @@ function noContactBadge(lastContactDateIso){
   return `<span>${fmtDate(lastContactDateIso)}</span> <span class="pill ${style}">${label}</span>`;
 }
 
+/* =====================================================================
+   ХЕЛПЕРЫ: «Когда связаться», контакты, рассылка, фильтры
+   ===================================================================== */
+const FILTER_DEFAULTS = { search:"", manager:"all", accountManager:"all", segment:"all", basePrio:"all", status:"all", industry:"all", regDateFrom:"", regDateTo:"", stage:"all", contactAge:"all", contactInfo:"all", mailing:"all" };
+function filtersActive(){ return Object.keys(FILTER_DEFAULTS).some(k=> filters[k]!==FILTER_DEFAULTS[k]); }
+function resetFilters(){ Object.assign(filters, FILTER_DEFAULTS); visibleLimit = 80; }
+function addDaysISO(iso, n){ const d = new Date(iso+"T00:00:00Z"); d.setUTCDate(d.getUTCDate()+n); return d.toISOString().slice(0,10); }
+function nextContactDiff(c){
+  if (!c.nextContactDate) return null;
+  const a = new Date(c.nextContactDate+"T00:00:00Z"), b = new Date(todayISO()+"T00:00:00Z");
+  if (isNaN(a)) return null;
+  return Math.round((a-b)/86400000);
+}
+function nextContactBadge(c){
+  const d = nextContactDiff(c);
+  if (d===null) return `<span class="muted">—</span>`;
+  if (d<0) return `<span>${fmtDate(c.nextContactDate)}</span> <span class="pill bad">просрочено ${-d} дн.</span>`;
+  if (d===0) return `<span>${fmtDate(c.nextContactDate)}</span> <span class="pill warn">сегодня</span>`;
+  return `<span>${fmtDate(c.nextContactDate)}</span> <span class="pill info">через ${d} дн.</span>`;
+}
+function hasEmail(c){ return (c.contacts||[]).some(ct=>String(ct.email||"").trim()!=="") || String(c.email||"").trim()!==""; }
+function hasPhone(c){ return (c.contacts||[]).some(ct=>String(ct.phone||"").trim()!=="") || String(c.phone||"").trim()!==""; }
+// Результат рассылки определяем по заметкам, которые ставят загрузочные SQL («Рассылка П1 27.11», «… (возврат)», «… (нет e-mail)»)
+function mailingInfo(c){
+  let sent=false, bounced=false, noEmail=false;
+  (Array.isArray(c.notes)?c.notes:[]).forEach(n=>{
+    const by = String(n.by||"");
+    if (!/^Рассылка/i.test(by)) return;
+    if (/нет e-?mail/i.test(by)){ noEmail = true; return; }
+    sent = true;
+    if (/вернул/i.test(String(n.text||"")) || /возврат/i.test(by)) bounced = true;
+  });
+  return {sent, bounced, noEmail};
+}
+function matchesContactAge(c, mode){
+  const days = daysSince(c.lastContactDate);
+  switch(mode){
+    case "never": return days==null;
+    case "recent7": return days!=null && days<=7;
+    case "d30": return days==null || days>=30;
+    case "d60": return days==null || days>=60;
+    case "d100": return days==null || days>=100;
+  }
+  return true;
+}
+const CONTACT_AGE_OPTIONS = [["all","Любая давность контакта"],["never","Контакта не было"],["recent7","Контакт за последние 7 дней"],["d30","Без контакта 30+ дней"],["d60","Без контакта 60+ дней"],["d100","Без контакта 100+ дней"]];
+const CONTACT_INFO_OPTIONS = [["all","Любые контакты"],["noEmail","Нет e-mail"],["noPhone","Нет телефона"],["noBoth","Нет ни e-mail, ни телефона"],["hasEmail","Есть e-mail"]];
+const MAILING_OPTIONS = [["all","Любой результат рассылки"],["sent","Письмо отправлено"],["bounced","Письмо вернулось"],["noemail","Не отправляли: нет e-mail"],["none","Рассылки не было"]];
+
 function getManagers(){
   const set = new Set(DEFAULT_MANAGERS);
   clients.forEach(c=>{ if(c.manager) set.add(c.manager); });
@@ -864,6 +960,7 @@ function toast(msg){
   const host = document.getElementById("toastHost");
   const t = document.createElement("div");
   t.className="toast"; t.textContent=msg;
+  host.innerHTML = ""; // одно сообщение за раз, чтобы подряд идущие не накладывались друг на друга
   host.appendChild(t);
   setTimeout(()=>t.remove(), 2600);
   logEvent("toast", msg);
@@ -1275,6 +1372,25 @@ function matchesFilters(c, opts){
     if (!s.segment || s.segment.code!==filters.segment) return false;
   }
   if (filters.basePrio!=="all" && (!c.basePriority || c.basePriority.cls!==filters.basePrio)) return false;
+  if (filters.stage!=="all"){
+    if (filters.stage==="__none__"){ if (c.stage) return false; }
+    else if (c.stage!==filters.stage) return false;
+  }
+  if (filters.contactAge!=="all" && !matchesContactAge(c, filters.contactAge)) return false;
+  if (filters.contactInfo!=="all"){
+    const e = hasEmail(c), p = hasPhone(c);
+    if (filters.contactInfo==="noEmail" && e) return false;
+    if (filters.contactInfo==="noPhone" && p) return false;
+    if (filters.contactInfo==="noBoth" && (e||p)) return false;
+    if (filters.contactInfo==="hasEmail" && !e) return false;
+  }
+  if (filters.mailing!=="all"){
+    const m = mailingInfo(c);
+    if (filters.mailing==="sent" && !m.sent) return false;
+    if (filters.mailing==="bounced" && !m.bounced) return false;
+    if (filters.mailing==="noemail" && !m.noEmail) return false;
+    if (filters.mailing==="none" && (m.sent||m.noEmail)) return false;
+  }
   if (filters.search){
     const q = filters.search.toLowerCase();
     const contactsHay = (c.contacts||[]).map(ct=>(ct.name||"")+" "+(ct.email||"")+" "+(ct.phone||"")).join(" ");
@@ -1299,7 +1415,11 @@ function renderNav(){
   const nAll = all.length;
   const nTransfer = all.filter(c=>computeScores(c).readyForTransfer).length;
   const nTransferred = all.filter(c=>c.status==="Передан в дивизион").length;
+  const meNow = currentManager();
+  const tIsoNav = todayISO();
+  const nToday = all.filter(c=> c.nextContactDate && c.nextContactDate<=tIsoNav && (!meNow || c.manager===meNow)).length;
   const tabs = [
+    {key:"today", label:"Сегодня", count:nToday, view:"today", due:nToday>0},
     {key:"dormant", label:"Спящие клиенты", count:nDormant, view:"list"},
     {key:"flow", label:"Входящие и исходящие", count:nFlow, view:"list"},
     {key:"all", label:"Все клиенты", count:nAll, view:"list"},
@@ -1313,7 +1433,7 @@ function renderNav(){
   nav.innerHTML = tabs.map(t=>{
     const active = (t.view==="list" && view==="list" && tabFilter===t.key) || (t.view!=="list" && view===t.view);
     return '<button class="navbtn'+(active?" active":"")+'" data-nav="'+t.key+'">'+esc(t.label)+
-      (t.count!=null?' <span class="count">'+t.count+'</span>':'')+'</button>';
+      (t.count!=null?' <span class="count'+(t.due?' due':'')+'">'+t.count+'</span>':'')+'</button>';
   }).join("");
   nav.querySelectorAll("[data-nav]").forEach(btn=>{
     btn.addEventListener("click", ()=>{
@@ -1346,6 +1466,7 @@ function renderWhoAmI(){
 
 function renderMain(){
   if (view==="activity" && !isOwnerUser()){ view="dormant"; tabFilter="dormant"; }
+  if (view==="today") return renderToday();
   if (view==="kpi") return renderKpi();
   if (view==="transfer") return renderTransfer();
   if (view==="transferred") return renderTransferred();
@@ -1419,12 +1540,29 @@ function renderList(){
       </div>
       <button class="btn subtle" id="btnExportList">⬇ Excel (текущий список)</button>
       <button class="btn" id="btnNew">+ Новый клиент</button>
+    </div>
+    <div class="toolbar second">
+      <select id="fStage">
+        <option value="all">Любой этап</option>
+        <option value="__none__" ${filters.stage==="__none__"?"selected":""}>— этап не начат —</option>
+        ${STAGES.map(s=>`<option value="${esc(s)}" ${filters.stage===s?"selected":""}>${esc(s)}</option>`).join("")}
+      </select>
+      <select id="fContactAge" title="«Без контакта N+ дней» включает клиентов, с которыми контакта ещё не было">
+        ${CONTACT_AGE_OPTIONS.map(([v,l])=>`<option value="${v}" ${filters.contactAge===v?"selected":""}>${esc(l)}</option>`).join("")}
+      </select>
+      <select id="fContactInfo">
+        ${CONTACT_INFO_OPTIONS.map(([v,l])=>`<option value="${v}" ${filters.contactInfo===v?"selected":""}>${esc(l)}</option>`).join("")}
+      </select>
+      <select id="fMailing" title="Определяется по заметкам «Рассылка …» в карточке клиента">
+        ${MAILING_OPTIONS.map(([v,l])=>`<option value="${v}" ${filters.mailing===v?"selected":""}>${esc(l)}</option>`).join("")}
+      </select>
+      ${filtersActive() ? `<button class="btn subtle sm" id="btnResetFilters">✕ Сбросить все фильтры</button>` : ""}
     </div>`;
 
   const statsHtml = `
     <div class="stats">
-      <div class="stat"><b>${counts.total}</b><span>всего</span></div>
-      ${STATUSES.map(s=>`<div class="stat"><b>${counts[s]||0}</b><span>${esc(s)}</span></div>`).join("")}
+      <div class="stat clickable${filters.status==="all"?" on":""}" data-stat-status="all" title="Показать все статусы"><b>${counts.total}</b><span>всего</span></div>
+      ${STATUSES.map(s=>`<div class="stat clickable${filters.status===s?" on":""}" data-stat-status="${esc(s)}" title="Нажмите, чтобы показать только этот статус"><b>${counts[s]||0}</b><span>${esc(s)}</span></div>`).join("")}
     </div>`;
 
   const rows = filtered.slice(0, visibleLimit);
@@ -1433,7 +1571,7 @@ function renderList(){
     const dup = c.code && dupes.get(c.code) > 1;
     return `<tr data-id="${esc(id)}"${listSelected.has(id)?' class="rowsel"':''}>
       <td class="col-chk"><input type="checkbox" class="chkRow" data-id="${esc(id)}" ${listSelected.has(id)?"checked":""} aria-label="Выбрать клиента"/></td>
-      <td>
+      <td class="stk stk-1">
         <div class="company">${esc(c.company||"(без названия)")}${copyBtnHtml(c.company)}</div>
         <div class="code">${esc(c.code||"без кода")}${dup?' <span class="warnflag">⚠ дублируется</span>':''}</div>
       </td>
@@ -1450,12 +1588,14 @@ function renderList(){
       <td class="mono col-revenue">${fmtMoney(c.revenue2025)}</td>
       <td class="muted col-regdate">${fmtDate(c.registrationDate)}</td>
       <td class="muted col-lastcontact">${noContactBadge(c.lastContactDate)}</td>
+      <td class="muted col-next">${nextContactBadge(c)}</td>
+      ${rowActionsHtml(id)}
     </tr>`;
   }).join("");
 
   const tableHtml = filtered.length===0 ? `<div class="empty">Ничего не найдено по текущим фильтрам.</div>` : `
     <div class="tablewrap">
-      <div class="tscroll">
+      <div class="tscroll tall">
       <table>
         <thead><tr>
           <th class="col-chk"><input type="checkbox" id="chkAllList" title="Выбрать всех клиентов по текущему фильтру" aria-label="Выбрать всех по фильтру"/></th>
@@ -1463,9 +1603,10 @@ function renderList(){
             const active = sortCol===col.key;
             const arrow = active ? (sortDir==="asc" ? " ▲" : " ▼") : "";
             const narrowClass = NARROW_LIST_COLS[col.key] || "";
-            const narrow = narrowClass ? " "+narrowClass : "";
+            const narrow = (narrowClass ? " "+narrowClass : "") + (col.key==="company" ? " stk stk-1" : "");
             return `<th class="sortable${active?" sorted":""}${narrow}" data-sort="${col.key}">${esc(col.label)}${arrow}</th>`;
           }).join("")}
+        <th class="col-act">Быстро</th>
         </tr></thead>
         <tbody>${rowsHtml}</tbody>
       </table>
@@ -1481,6 +1622,20 @@ function renderList(){
   document.getElementById("fAccountManager").onchange = (e)=>{ filters.accountManager=e.target.value; renderList(); };
   document.getElementById("fStatus").onchange = (e)=>{ filters.status=e.target.value; renderList(); };
   document.getElementById("fIndustry").onchange = (e)=>{ filters.industry=e.target.value; renderList(); };
+  document.getElementById("fStage").onchange = (e)=>{ filters.stage=e.target.value; visibleLimit=80; renderList(); };
+  document.getElementById("fContactAge").onchange = (e)=>{ filters.contactAge=e.target.value; visibleLimit=80; renderList(); };
+  document.getElementById("fContactInfo").onchange = (e)=>{ filters.contactInfo=e.target.value; visibleLimit=80; renderList(); };
+  document.getElementById("fMailing").onchange = (e)=>{ filters.mailing=e.target.value; visibleLimit=80; renderList(); };
+  const resetBtn = document.getElementById("btnResetFilters");
+  if (resetBtn) resetBtn.onclick = ()=>{ resetFilters(); renderList(); };
+  main.querySelectorAll(".stat[data-stat-status]").forEach(el=>{
+    el.onclick = ()=>{
+      const v = el.getAttribute("data-stat-status");
+      filters.status = (v==="all" || filters.status===v) ? "all" : v;
+      visibleLimit = 80;
+      renderList();
+    };
+  });
   document.getElementById("fRegFrom").onchange = (e)=>{ filters.regDateFrom=e.target.value; renderList(); };
   document.getElementById("fRegTo").onchange = (e)=>{ filters.regDateTo=e.target.value; renderList(); };
   const regClearBtn = document.getElementById("btnRegClear");
@@ -1508,6 +1663,7 @@ function renderList(){
   });
   wireCopyButtons(main);
   wireBulkSelection(main, filtered.map(([id])=>id));
+  wireRowActions(main);
 
   if (focusInfo){
     const el = document.getElementById(focusInfo.id);
@@ -1575,6 +1731,164 @@ function syncBulkSelectionUi(root, filteredIds){
   bar.querySelector("#bulkEdit").onclick = ()=> openBulkEditModal();
 }
 
+function buildPatch(c, f, manager, at){
+  // Общая логика изменения карточки: массовая смена, быстрые действия в списке и вкладка «Сегодня».
+  // f: {status, reason, reasonOther, stage ("" | "__clear__" | этап), date, next ("" | "__clear__" | ISO), clearDue}
+  const patch = {};
+  const log = Array.isArray(c.changeLog) ? c.changeLog.slice() : [];
+  const logLen = log.length;
+  if (f.status && c.status!==f.status){
+    patch.status = f.status;
+    const hist = Array.isArray(c.statusHistory) ? c.statusHistory.slice() : [];
+    hist.push({status: f.status, at, by: manager});
+    patch.statusHistory = hist;
+    if (f.status==="Отказ"){ patch.rejectionReason = f.reason||null; patch.rejectionReasonOther = f.reason==="Другое" ? (f.reasonOther||"") : ""; }
+    else if (c.status==="Отказ"){ patch.rejectionReason = null; patch.rejectionReasonOther = ""; }
+  } else if (f.status==="Отказ" && c.status==="Отказ" && f.reason && (c.rejectionReason!==f.reason || (f.reason==="Другое" && (c.rejectionReasonOther||"")!==(f.reasonOther||"")))){
+    patch.rejectionReason = f.reason; patch.rejectionReasonOther = f.reason==="Другое" ? (f.reasonOther||"") : "";
+  }
+  if (f.stage==="__clear__"){
+    if (c.stage){ patch.stage = null; log.push({field:"Этап", from: c.stage, to:"—", at, by: manager}); }
+  } else if (f.stage && c.stage!==f.stage){
+    patch.stage = f.stage; log.push({field:"Этап", from: c.stage||"—", to: f.stage, at, by: manager});
+  }
+  if (f.date && c.lastContactDate!==f.date){
+    patch.lastContactDate = f.date; log.push({field:"Дата последнего контакта", from: c.lastContactDate||"—", to: f.date, at, by: manager});
+  }
+  let nextVal; // undefined = не менять
+  if (f.next==="__clear__"){ if (c.nextContactDate) nextVal = null; }
+  else if (f.next){ if (c.nextContactDate!==f.next) nextVal = f.next; }
+  else if (f.clearDue && c.nextContactDate && c.nextContactDate<=todayISO()) nextVal = null;
+  if (nextVal!==undefined){
+    patch.nextContactDate = nextVal; log.push({field:"Когда связаться", from: c.nextContactDate||"—", to: nextVal||"—", at, by: manager});
+  }
+  if (!Object.keys(patch).length) return null;
+  patch.updatedAt = at; patch.updatedBy = manager;
+  if (log.length>logLen) patch.changeLog = log;
+  return patch;
+}
+
+/* ---------- быстрые действия в строке ---------- */
+function rowActionsHtml(id){
+  return `<td class="col-act"><button type="button" class="btn subtle sm qa-call" data-id="${esc(id)}" title="Поставить сегодняшнюю дату контакта. Если срок «Когда связаться» уже наступил, напоминание снимается">✓ Звонили</button><button type="button" class="btn subtle sm qa-menu" data-id="${esc(id)}" title="Быстро изменить статус, этап и дату напоминания">Изменить ▾</button></td>`;
+}
+function wireRowActions(root){
+  root.querySelectorAll("td.col-act").forEach(td=>{ td.onclick = (e)=> e.stopPropagation(); });
+  root.querySelectorAll(".qa-call").forEach(b=>{ b.onclick = (e)=>{ e.stopPropagation(); quickCalled(b.getAttribute("data-id")); }; });
+  root.querySelectorAll(".qa-menu").forEach(b=>{ b.onclick = (e)=>{ e.stopPropagation(); openQuickMenu(b.getAttribute("data-id"), b); }; });
+}
+async function quickApply(id, f, okMsg){
+  const c = clients.get(id);
+  if (!c || !db) return false;
+  const patch = buildPatch(c, f, currentManager()||"", nowISO());
+  if (!patch){ toast("Без изменений"); return false; }
+  try{
+    await db.doc("clients/"+id).update(patch);
+    toast(okMsg || "Сохранено");
+    logEvent("quick", (okMsg||"Быстрое изменение")+" · "+id);
+    return true;
+  }catch(e){
+    console.error(e);
+    toast("Ошибка сохранения: "+formatDbError(e));
+    return false;
+  }
+}
+function quickCalled(id){
+  const c = clients.get(id);
+  if (!c) return;
+  const cleared = !!(c.nextContactDate && c.nextContactDate<=todayISO());
+  return quickApply(id, {date: todayISO(), clearDue:true}, "Контакт сегодня: "+(c.company||"")+(cleared?" · напоминание снято":""));
+}
+let qpopEl = null;
+function closeQuickMenu(){
+  if (qpopEl){ qpopEl.remove(); qpopEl = null; }
+  document.removeEventListener("mousedown", qpopOutside, true);
+  document.removeEventListener("keydown", qpopKey, true);
+}
+function qpopOutside(e){ if (qpopEl && !qpopEl.contains(e.target) && !e.target.closest(".qa-menu")) closeQuickMenu(); }
+function qpopKey(e){ if (e.key==="Escape") closeQuickMenu(); }
+function openQuickMenu(id, anchor){
+  closeQuickMenu();
+  const c0 = clients.get(id);
+  if (!c0) return;
+  const statusList = STATUSES.filter(s=> s!=="Передан в дивизион" || c0.status==="Передан в дивизион");
+  const el = document.createElement("div");
+  el.className = "qpop";
+  el.innerHTML = `
+    <div class="qpop-title">${esc(c0.company||"(без названия)")}</div>
+    <label class="lbl" for="qStatus">Статус</label>
+    <select id="qStatus">${statusList.map(s=>`<option value="${esc(s)}" ${c0.status===s?"selected":""}>${esc(s)}</option>`).join("")}</select>
+    <div id="qRejWrap" hidden>
+      <label class="lbl" for="qReason">Причина отказа</label>
+      <select id="qReason"><option value="">— выбрать —</option>${REJECTION_REASONS.map(r=>`<option value="${esc(r)}">${esc(r)}</option>`).join("")}</select>
+      <input type="text" id="qReasonOther" placeholder="Опишите причину и нажмите Enter" hidden style="margin-top:6px;"/>
+    </div>
+    <label class="lbl" for="qStage">Этап воронки</label>
+    <select id="qStage"><option value="">— не начат —</option>${STAGES.map(s=>`<option value="${esc(s)}" ${c0.stage===s?"selected":""}>${esc(s)}</option>`).join("")}</select>
+    <label class="lbl" for="qNext">Когда связаться</label>
+    <input type="date" id="qNext" value="${esc(c0.nextContactDate||"")}"/>
+    <div class="chiprow">
+      <button type="button" class="chip" data-qn="1">Завтра</button>
+      <button type="button" class="chip" data-qn="3">Через 3 дня</button>
+      <button type="button" class="chip" data-qn="7">Через неделю</button>
+      <button type="button" class="chip" data-qn="clear">Снять</button>
+    </div>
+    <div class="row2" style="margin-top:8px;">
+      <button type="button" class="btn sm" id="qCalled">✓ Звонили сегодня</button>
+      <span class="grow"></span>
+      <button type="button" class="btn subtle sm" id="qClose">Закрыть</button>
+    </div>`;
+  document.body.appendChild(el);
+  qpopEl = el;
+  // позиция рядом с кнопкой, в пределах экрана
+  const r = anchor.getBoundingClientRect();
+  const w = el.offsetWidth, h = el.offsetHeight;
+  let left = Math.min(Math.max(8, r.right - w), window.innerWidth - w - 8);
+  let top = r.bottom + 6;
+  if (top + h > window.innerHeight - 8) top = Math.max(8, r.top - h - 6);
+  el.style.left = left+"px"; el.style.top = top+"px";
+  document.addEventListener("mousedown", qpopOutside, true);
+  document.addEventListener("keydown", qpopKey, true);
+
+  const $ = (sel)=> el.querySelector(sel);
+  const cur = ()=> clients.get(id) || c0;
+  $("#qStatus").onchange = async ()=>{
+    const v = $("#qStatus").value;
+    if (v==="Отказ" && cur().status!=="Отказ"){ $("#qRejWrap").hidden = false; return; } // ждём причину
+    $("#qRejWrap").hidden = true;
+    if (v!==cur().status) await quickApply(id, {status: v}, "Статус → "+v+": "+(cur().company||""));
+  };
+  $("#qReason").onchange = async ()=>{
+    const r = $("#qReason").value;
+    $("#qReasonOther").hidden = r!=="Другое";
+    if (!r || r==="Другое") return;
+    if (await quickApply(id, {status:"Отказ", reason:r}, "Статус → Отказ: "+(cur().company||""))) $("#qRejWrap").hidden = true;
+  };
+  $("#qReasonOther").onkeydown = async (e)=>{
+    if (e.key!=="Enter") return;
+    const t = $("#qReasonOther").value.trim();
+    if (!t) return;
+    if (await quickApply(id, {status:"Отказ", reason:"Другое", reasonOther:t}, "Статус → Отказ: "+(cur().company||""))) $("#qRejWrap").hidden = true;
+  };
+  $("#qStage").onchange = async ()=>{
+    const v = $("#qStage").value;
+    if ((v||null)===(cur().stage||null)) return;
+    await quickApply(id, {stage: v || "__clear__"}, v ? "Этап → "+v+": "+(cur().company||"") : "Этап очищен: "+(cur().company||""));
+  };
+  const setNext = async (iso)=>{
+    $("#qNext").value = iso || "";
+    if ((iso||null)===(cur().nextContactDate||null)) return;
+    await quickApply(id, {next: iso || "__clear__"}, iso ? "Связаться "+fmtDate(iso)+": "+(cur().company||"") : "Напоминание снято: "+(cur().company||""));
+  };
+  $("#qNext").onchange = ()=> setNext($("#qNext").value);
+  el.querySelectorAll("[data-qn]").forEach(b=>{
+    b.onclick = ()=>{ const k = b.getAttribute("data-qn"); setNext(k==="clear" ? "" : addDaysISO(todayISO(), Number(k))); };
+  });
+  $("#qCalled").onclick = async ()=>{ await quickCalled(id); closeQuickMenu(); };
+  $("#qClose").onclick = closeQuickMenu;
+}
+
+/* ---------- массовая смена ---------- */
 function openBulkEditModal(){
   if (bulkApplying) return;
   const ids = Array.from(listSelected).filter(id=>clients.has(id));
@@ -1598,6 +1912,9 @@ function openBulkEditModal(){
         <select id="bkStage"><option value="">— не менять —</option><option value="__clear__">— очистить (не начат) —</option>${STAGES.map(s=>`<option value="${esc(s)}">${esc(s)}</option>`).join("")}</select></div>
       <div><label class="lbl" for="bkDate">Дата последнего контакта</label>
         <div class="row2"><input type="date" id="bkDate"/><button type="button" class="btn subtle sm" id="bkToday">Сегодня</button></div></div>
+      <div><label class="lbl" for="bkNextMode">Когда связаться (напоминание)</label>
+        <select id="bkNextMode"><option value="">— не менять —</option><option value="__clear__">Снять напоминание</option><option value="1">Завтра</option><option value="3">Через 3 дня</option><option value="7">Через неделю</option><option value="custom">Выбрать дату…</option></select>
+        <input type="date" id="bkNextDate" hidden style="margin-top:6px;"/></div>
       <div class="bulk-sum" id="bkSum"></div>
       <div class="bulk-warn" id="bkWarn" hidden></div>
       <button type="button" class="btn" id="bkOk" disabled>Применить</button>
@@ -1607,6 +1924,12 @@ function openBulkEditModal(){
   const $ = (sel)=> backdrop.querySelector(sel);
   const close = ()=> backdrop.remove();
 
+  function nextValue(){
+    const m = $("#bkNextMode").value;
+    if (m==="" || m==="__clear__") return m;
+    if (m==="custom") return $("#bkNextDate").value || "";
+    return addDaysISO(todayISO(), Number(m));
+  }
   function readForm(){
     return {
       status: $("#bkStatus").value,
@@ -1614,35 +1937,28 @@ function openBulkEditModal(){
       reasonOther: $("#bkReasonOther").value.trim(),
       stage: $("#bkStage").value,
       date: $("#bkDate").value,
+      next: nextValue(),
     };
-  }
-  function changesFor(c, f){
-    const ch = {};
-    if (f.status && c.status!==f.status) ch.status = f.status;
-    if (f.status==="Отказ" && (c.rejectionReason!==f.reason || (f.reason==="Другое" && (c.rejectionReasonOther||"")!==f.reasonOther))) ch.reject = true;
-    if (f.stage==="__clear__"){ if (c.stage) ch.stage = null; }
-    else if (f.stage && c.stage!==f.stage) ch.stage = f.stage;
-    if (f.date && c.lastContactDate!==f.date) ch.date = f.date;
-    return ch;
   }
   function refresh(){
     const f = readForm();
     $("#bkRejWrap").hidden = f.status!=="Отказ";
     $("#bkReasonOther").hidden = !(f.status==="Отказ" && f.reason==="Другое");
+    $("#bkNextDate").hidden = $("#bkNextMode").value!=="custom";
     const lines = [];
     if (f.status) lines.push(`Статус → <b>${esc(f.status)}</b>`);
     if (f.status==="Отказ" && f.reason) lines.push(`Причина отказа → <b>${esc(f.reason)}${f.reason==="Другое" && f.reasonOther ? ": "+esc(f.reasonOther) : ""}</b>`);
     if (f.stage==="__clear__") lines.push(`Этап → <b>не начат (очистить)</b>`);
     else if (f.stage) lines.push(`Этап → <b>${esc(f.stage)}</b>`);
     if (f.date) lines.push(`Дата последнего контакта → <b>${esc(fmtDate(f.date))}</b>`);
+    if (f.next==="__clear__") lines.push(`Напоминание «Когда связаться» → <b>снять</b>`);
+    else if (f.next) lines.push(`Когда связаться → <b>${esc(fmtDate(f.next))}</b>`);
     const rejMissing = f.status==="Отказ" && (!f.reason || (f.reason==="Другое" && !f.reasonOther));
-    const touched = ids.filter(id=> Object.keys(changesFor(clients.get(id), f)).length>0).length;
-    const sum = $("#bkSum");
-    if (!lines.length){
-      sum.innerHTML = "Выберите, что изменить.";
-    } else {
-      sum.innerHTML = `<b>Изменить у ${ids.length} клиентов?</b><br>${lines.join("<br>")}<br><span class="helptext">Фактически изменится у ${touched} из ${ids.length} (у остальных уже так).</span>`;
-    }
+    const customMissing = $("#bkNextMode").value==="custom" && !f.next;
+    const touched = ids.filter(id=> buildPatch(clients.get(id), f, "", "") !== null).length;
+    $("#bkSum").innerHTML = lines.length
+      ? `<b>Изменить у ${ids.length} клиентов?</b><br>${lines.join("<br>")}<br><span class="helptext">Фактически изменится у ${touched} из ${ids.length} (у остальных уже так).</span>`
+      : "Выберите, что изменить.";
     const warn = $("#bkWarn");
     const finals = f.status ? ids.filter(id=>{ const c = clients.get(id); return FINAL.has(c.status) && c.status!==f.status; }).length : 0;
     if (finals>0){
@@ -1650,10 +1966,10 @@ function openBulkEditModal(){
       warn.textContent = `Внимание: у ${finals} клиентов сейчас итоговый статус («Активен», «Передан в дивизион», «Отказ» или «Конечный заказчик»). Он будет заменён.`;
     } else { warn.hidden = true; }
     const ok = $("#bkOk");
-    ok.disabled = !lines.length || rejMissing || touched===0;
+    ok.disabled = !lines.length || rejMissing || customMissing || touched===0;
     ok.textContent = lines.length ? `Да, изменить у ${touched} клиентов` : "Применить";
   }
-  ["#bkStatus","#bkReason","#bkStage","#bkDate"].forEach(sel=>{ $(sel).onchange = refresh; });
+  ["#bkStatus","#bkReason","#bkStage","#bkDate","#bkNextMode","#bkNextDate"].forEach(sel=>{ $(sel).onchange = refresh; });
   $("#bkReasonOther").oninput = refresh;
   $("#bkToday").onclick = ()=>{ $("#bkDate").value = todayISO(); refresh(); };
   $("#bkCancel").onclick = close;
@@ -1662,13 +1978,13 @@ function openBulkEditModal(){
     const f = readForm();
     $("#bkOk").disabled = true; $("#bkCancel").disabled = true;
     $("#bkOk").textContent = "Применяем…";
-    await applyBulkEdit(ids, f, changesFor);
+    await applyBulkEdit(ids, f);
     close();
   };
   refresh();
 }
 
-async function applyBulkEdit(ids, f, changesFor){
+async function applyBulkEdit(ids, f){
   if (bulkApplying || !db) return;
   bulkApplying = true;
   const manager = currentManager() || "";
@@ -1679,30 +1995,8 @@ async function applyBulkEdit(ids, f, changesFor){
   for (let i=0; i<work.length; i+=10){
     await Promise.all(work.slice(i, i+10).map(async (id)=>{
       try{
-        const c = clients.get(id);
-        const ch = changesFor(c, f);
-        if (!Object.keys(ch).length){ skipped++; return; }
-        const patch = { updatedAt: at, updatedBy: manager };
-        const log = Array.isArray(c.changeLog) ? c.changeLog.slice() : [];
-        if (ch.status){
-          patch.status = f.status;
-          const hist = Array.isArray(c.statusHistory) ? c.statusHistory.slice() : [];
-          hist.push({status: f.status, at, by: manager});
-          patch.statusHistory = hist;
-          if (f.status==="Отказ"){ patch.rejectionReason = f.reason; patch.rejectionReasonOther = f.reason==="Другое" ? f.reasonOther : ""; }
-          else if (c.status==="Отказ"){ patch.rejectionReason = null; patch.rejectionReasonOther = ""; }
-        } else if (ch.reject){
-          patch.rejectionReason = f.reason; patch.rejectionReasonOther = f.reason==="Другое" ? f.reasonOther : "";
-        }
-        if ("stage" in ch){
-          patch.stage = ch.stage;
-          log.push({field:"Этап", from: c.stage||"—", to: ch.stage||"—", at, by: manager});
-        }
-        if (ch.date){
-          patch.lastContactDate = ch.date;
-          log.push({field:"Дата последнего контакта", from: c.lastContactDate||"—", to: ch.date, at, by: manager});
-        }
-        if (log.length) patch.changeLog = log;
+        const patch = buildPatch(clients.get(id), f, manager, at);
+        if (!patch){ skipped++; return; }
         await db.doc("clients/"+id).update(patch);
         ok++;
       }catch(e){
@@ -1718,6 +2012,109 @@ async function applyBulkEdit(ids, f, changesFor){
   toast(fail===0 ? `Изменено у ${ok} клиентов` + (skipped?` (без изменений: ${skipped})`:"") : `Изменено: ${ok}, ошибок: ${fail} — они остались выбранными, попробуйте ещё раз`);
   logEvent("bulk", `Массовая смена: изменено ${ok}, пропущено ${skipped}, ошибок ${fail}`);
   renderList();
+}
+
+/* =====================================================================
+   ВКЛАДКА «СЕГОДНЯ» — клиенты, которым пора позвонить/написать
+   ===================================================================== */
+function renderToday(){
+  const main = document.getElementById("main");
+  const focusInfo = (()=>{
+    const el = document.activeElement;
+    if (el && el.id && main.contains(el)) return { id: el.id, start: el.selectionStart, end: el.selectionEnd };
+    return null;
+  })();
+  const managers = getManagers();
+  const me = currentManager();
+  if (todayManager===null) todayManager = managers.includes(me) ? me : "all";
+  const tIso = todayISO(), weekIso = addDaysISO(tIso, 7);
+  const q = todaySearch.trim().toLowerCase();
+  const base = Array.from(clients.entries()).filter(([,c])=>{
+    if (!c.nextContactDate) return false;
+    if (todayManager!=="all" && c.manager!==todayManager) return false;
+    if (q){
+      const hay = ((c.company||"")+" "+(c.code||"")+" "+(c.contactPerson||"")+" "+(c.region||"")+" "+(c.email||"")+" "+(c.phone||"")).toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+  const nOver = base.filter(([,c])=>c.nextContactDate<tIso).length;
+  const nToday = base.filter(([,c])=>c.nextContactDate===tIso).length;
+  const nDue = nOver + nToday;
+  const nWeek = base.filter(([,c])=>c.nextContactDate<=weekIso).length;
+  const scoped = base.filter(([,c])=> todayScope==="due" ? c.nextContactDate<=tIso : (todayScope==="week" ? c.nextContactDate<=weekIso : true));
+  scoped.sort((a,b)=> a[1].nextContactDate.localeCompare(b[1].nextContactDate) || (a[1].company||"").localeCompare(b[1].company||"","ru"));
+  const LIMIT = 400;
+  const rows = scoped.slice(0, LIMIT);
+
+  const intro = `<div class="banner ${nOver>0?"warn":"good"}" style="align-items:flex-start;">
+    <div><b>Кому пора позвонить или написать.</b>
+    ${nDue>0 ? `Сегодня и просрочено: <b>${nDue}</b>${nOver>0?` (из них просрочено ${nOver})`:""}.` : "На сегодня задач нет."}
+    Дату ставят в карточке клиента (поле «Когда связаться») или кнопкой «Изменить ▾» в списке. После контакта нажмите «✓ Звонили»: дата контакта проставится, а напоминание снимется.</div>
+  </div>`;
+  const toolbar = `
+    <div class="toolbar" style="margin-top:10px;">
+      <input type="text" id="fTodaySearch" placeholder="Поиск: компания, код, контакт…" value="${esc(todaySearch)}"/>
+      <select id="fTodayManager">
+        <option value="all">Все менеджеры</option>
+        ${managers.map(m=>`<option value="${esc(m)}" ${todayManager===m?"selected":""}>${esc(m)}</option>`).join("")}
+      </select>
+      <div class="chipgroup" id="todayChips">
+        <button class="chip ${todayScope==="due"?"active":""}" data-scope="due">Сегодня и просрочено (${nDue})</button>
+        <button class="chip ${todayScope==="week"?"active":""}" data-scope="week">Ближайшие 7 дней (${nWeek})</button>
+        <button class="chip ${todayScope==="all"?"active":""}" data-scope="all">Все запланированные (${base.length})</button>
+      </div>
+    </div>`;
+
+  const lastNote = (c)=>{
+    const n = (c.notes||[]).slice(-1)[0];
+    if (!n || !n.text) return `<span class="muted">—</span>`;
+    const t = String(n.text); const short = t.length>120 ? t.slice(0,117)+"…" : t;
+    return `<div class="note-snippet" title="${esc(t)}">${esc(short)}</div>`;
+  };
+  const contactCell = (c)=>{
+    const ct0 = (c.contacts||[])[0] || {};
+    const name = c.contactPerson || ct0.name || "";
+    const phone = String(c.phone || ct0.phone || "").trim();
+    const email = String(c.email || ct0.email || "").trim();
+    const tel = phone.replace(/[^\d+]/g,"");
+    return `${name?`<div>${esc(name)}</div>`:""}<div class="code">${phone?`<a class="today-link" href="tel:${esc(tel)}">${esc(phone)}</a>`:""}${phone&&email?" · ":""}${email?`<a class="today-link" href="mailto:${esc(email)}">${esc(email)}</a>`:""}${!phone&&!email?"нет контактов":""}</div>`;
+  };
+
+  const table = rows.length===0 ? `<div class="empty">${base.length===0 ? "Пока нет клиентов с датой «Когда связаться». Поставьте дату в карточке клиента или кнопкой «Изменить ▾» в списке." : (todayScope==="due" ? "На сегодня задач нет. Хорошая работа." : "Ничего не найдено.")}</div>` : `
+    <div class="tablewrap"><div class="tscroll tall"><table>
+      <thead><tr>
+        <th class="col-next">Когда связаться</th><th class="stk stk-0">Компания</th><th>Менеджер</th><th>Этап</th><th>Статус</th><th>Посл. контакт</th><th>Контакт</th><th>Последняя заметка</th><th class="col-act">Быстро</th>
+      </tr></thead>
+      <tbody>${rows.map(([id,c])=>`<tr data-id="${esc(id)}">
+        <td class="col-next">${nextContactBadge(c)}</td>
+        <td class="stk stk-0"><div class="company">${esc(c.company||"(без названия)")}${copyBtnHtml(c.company)}</div><div class="code">${esc(c.code||"без кода")}</div></td>
+        <td class="muted">${esc(c.manager||"—")}</td>
+        <td class="muted">${esc(c.stage||"—")}</td>
+        <td><span class="pill ${STATUS_STYLE[c.status]||"neutral"}">${esc(c.status||"—")}</span></td>
+        <td class="muted">${noContactBadge(c.lastContactDate)}</td>
+        <td>${contactCell(c)}</td>
+        <td>${lastNote(c)}</td>
+        ${rowActionsHtml(id)}
+      </tr>`).join("")}</tbody>
+    </table></div>${scoped.length>LIMIT?`<div class="loadmore helptext">Показаны первые ${LIMIT} из ${scoped.length}. Сузьте список поиском или выберите другого менеджера.</div>`:""}</div>`;
+
+  main.innerHTML = intro + toolbar + table;
+
+  document.getElementById("fTodaySearch").oninput = (e)=>{ todaySearch = e.target.value; renderToday(); };
+  document.getElementById("fTodayManager").onchange = (e)=>{ todayManager = e.target.value; renderToday(); };
+  main.querySelectorAll("#todayChips [data-scope]").forEach(b=>{ b.onclick = ()=>{ todayScope = b.getAttribute("data-scope"); renderToday(); }; });
+  main.querySelectorAll("tbody tr").forEach(tr=>{ tr.onclick = ()=> openDrawer(tr.getAttribute("data-id")); });
+  main.querySelectorAll(".today-link").forEach(a=>{ a.onclick = (e)=> e.stopPropagation(); });
+  wireCopyButtons(main);
+  wireRowActions(main);
+  if (focusInfo){
+    const el = document.getElementById(focusInfo.id);
+    if (el){
+      el.focus();
+      if (typeof el.setSelectionRange === "function" && focusInfo.start!=null){ try{ el.setSelectionRange(focusInfo.start, focusInfo.end); }catch(e){} }
+    }
+  }
 }
 
 function openNewClientFlow(){
@@ -3113,7 +3510,7 @@ async function downloadKpiExcel(){
 async function downloadListExcel(rowsClients){
   const btn = document.getElementById("btnExportList");
 
-  const header = ["Код","Компания","Менеджер","Менеджер ведения","Раздел","Отрасль","Этап","Статус","Сегмент","Баллы","Выручка 2025, ₽","Регион","Статус контрагента (справочно)","Контактное лицо","Телефон","Email","Доп. контакты","Дата регистрации","Посл. контакт","Дней без контакта","Следующий шаг / комментарий","Группа","Приоритет 27.11"];
+  const header = ["Код","Компания","Менеджер","Менеджер ведения","Раздел","Отрасль","Этап","Статус","Сегмент","Баллы","Выручка 2025, ₽","Регион","Статус контрагента (справочно)","Контактное лицо","Телефон","Email","Доп. контакты","Дата регистрации","Посл. контакт","Дней без контакта","Когда связаться","Следующий шаг / комментарий","Группа","Приоритет 27.11"];
   const rows = [ header.map(h=>({val:h, style:1})) ];
   rowsClients.forEach(c=>{
     const s = computeScores(c);
@@ -3139,6 +3536,7 @@ async function downloadListExcel(rowsClients){
       {val:fmtDate(c.registrationDate)},
       {val:fmtDate(c.lastContactDate)},
       {val: days!=null?days:"", type: days!=null?"Number":"String"},
+      {val: c.nextContactDate ? fmtDate(c.nextContactDate) : ""},
       {val:c.nextStep||""},
       {val:c.baseGroup||""},
       {val:c.basePriority ? c.basePriority.cls+" ("+c.basePriority.score+")" : ""},
@@ -3157,6 +3555,10 @@ async function downloadListExcel(rowsClients){
     ["Приоритет 27.11", filters.basePrio==="all"?"Все":filters.basePrio],
     ["Дата регистрации от", filters.regDateFrom||"—"],
     ["Дата регистрации до", filters.regDateTo||"—"],
+    ["Этап", filters.stage==="all"?"Любой":(filters.stage==="__none__"?"не начат":filters.stage)],
+    ["Давность контакта", (CONTACT_AGE_OPTIONS.find(o=>o[0]===filters.contactAge)||[0,"—"])[1]],
+    ["Контакты", (CONTACT_INFO_OPTIONS.find(o=>o[0]===filters.contactInfo)||[0,"—"])[1]],
+    ["Рассылка", (MAILING_OPTIONS.find(o=>o[0]===filters.mailing)||[0,"—"])[1]],
     ["Сортировка", sortColLabel+" ("+(sortDir==="asc"?"по возрастанию":"по убыванию")+")"],
     ["Строк в выгрузке", String(rowsClients.length)],
     ["Дата выгрузки", fmtDateTime(nowISO())],
@@ -3250,7 +3652,7 @@ function blankClient(tab){
     flowHistory: tab==="flow" ? "Входящая заявка — < 2 месяцев с обращения" : null,
     engagement:{responded:false,hadCall:false,requestedKp:false},
     stage:"1. Квалификация", status:"Новый", rejectionReason:null, rejectionReasonOther:"",
-    lastContactDate:null, nextStep:"", region:"", contactPerson:"", email:"", phone:"", website:"",
+    lastContactDate:null, nextContactDate:null, nextStep:"", region:"", contactPerson:"", email:"", phone:"", website:"",
     contacts:[{name:"",role:"",email:"",phone:""}],
     notes:[],
     counterpartyStatusRef:"", revenue2025:null, transferDate:null,
@@ -3429,6 +3831,15 @@ function renderDrawerBody(){
           ${draft.rejectionReason==="Другое" ? `<input type="text" id="f_reason_other" placeholder="Опишите причину" value="${esc(draft.rejectionReasonOther||"")}" style="margin-top:6px;"/>` : ""}
         </div>
         <div><label class="lbl">Дата последнего контакта</label><input type="date" id="f_lastcontact" value="${esc(draft.lastContactDate||"")}"/></div>
+        <div><label class="lbl">Когда связаться (напоминание)</label><input type="date" id="f_nextcontact" value="${esc(draft.nextContactDate||"")}"/>
+          <div class="chiprow">
+            <button type="button" class="chip" data-next-add="1">Завтра</button>
+            <button type="button" class="chip" data-next-add="3">Через 3 дня</button>
+            <button type="button" class="chip" data-next-add="7">Через неделю</button>
+            <button type="button" class="chip" data-next-add="clear">Снять</button>
+          </div>
+          ${(draft.stage==="11. Перезвонить позже" && !draft.nextContactDate) ? `<div class="helptext" style="color:var(--warn);">Этап «Перезвонить позже» без даты: клиент не попадёт во вкладку «Сегодня». Укажите, когда связаться.</div>` : `<div class="helptext">Клиент появится во вкладке «Сегодня» в этот день и будет там, пока дата не снята.</div>`}
+        </div>
         <div id="transferWrap" style="display:${draft.status==="Передан в дивизион"?"block":"none"};">
           <label class="lbl">Дата передачи в дивизион</label>
           <input type="date" id="f_transferdate" value="${esc(draft.transferDate||"")}"/>
@@ -3536,6 +3947,15 @@ function wireDrawerInputs(){
   bind("f_flowhist","flowHistory", v=>v||null);
   bind("f_stage","stage", v=>v||null);
   bind("f_lastcontact","lastContactDate", v=>v||null);
+  bind("f_nextcontact","nextContactDate", v=>v||null);
+  document.querySelectorAll("[data-next-add]").forEach(btn=>{
+    btn.addEventListener("click", ()=>{
+      const k = btn.getAttribute("data-next-add");
+      draft.nextContactDate = (k==="clear") ? null : addDaysISO(todayISO(), Number(k));
+      const inp = document.getElementById("f_nextcontact");
+      if (inp) inp.value = draft.nextContactDate || "";
+    });
+  });
   bind("f_transferdate","transferDate", v=>v||null);
   bind("f_revenue","revenue2025", v=>v===""?null:Number(v));
   bind("f_agreements","handover.agreements");
@@ -3729,6 +4149,9 @@ async function performSaveDrawer(retryCount){
       const draftContactsStr = contactsSummary(draft.contacts);
       if (prevContactsStr !== draftContactsStr){
         changes.push({field:"Контакты", from: prevContactsStr, to: draftContactsStr});
+      }
+      if ((prev.nextContactDate||"") !== (draft.nextContactDate||"")){
+        changes.push({field:"Когда связаться", from: prev.nextContactDate||"—", to: draft.nextContactDate||"—"});
       }
       if (changes.length){
         const at = nowISO();
